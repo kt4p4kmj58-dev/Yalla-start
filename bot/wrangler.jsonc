@@ -11,7 +11,9 @@
   "vars": {
     "TIMEZONE": "Africa/Cairo",
     "MODEL": "claude-opus-5-6",
-    "EFFORT": "medium"
+    "EFFORT": "medium",
+    "GEMINI_TEXT_MODEL": "gemini-flash-latest",
+    "GEMINI_IMAGE_MODEL": "gemini-nano-banana-3"
   },
   // Transcribes voice notes.
   "ai": { "binding": "AI" },

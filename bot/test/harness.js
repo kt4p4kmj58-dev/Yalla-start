@@ -14,8 +14,10 @@ let PORT;
 const TOKEN = "123:test";
 const OWNER = 42;
 const sent = []; // sendMessage bodies
+const gemini = []; // requests to Gemini
 const posts = []; // posts created in Buffer
 const CHANNELS = [
+  { id: "fb", name: "Brand Marwa", service: "facebook" },
   { id: "ig", name: "brandmarwa", service: "instagram" },
   { id: "tt", name: "brandmarwa", service: "tiktok" },
 ];
@@ -95,6 +97,22 @@ async function chat(message, ...responses) {
   return sent[n].text;
 }
 
+/** Tap a button under the latest message that has this one, and wait for the reply. */
+async function press(action, from = OWNER) {
+  const { reply_markup } = sent.findLast((m) => m.reply_markup);
+  const data = reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith(action)).callback_data;
+  const n = sent.length;
+  const button = { id: "cb", from: { id: from }, data, message: { message_id: 9, chat: { id: from } } };
+  await fetch(`http://127.0.0.1:${PORT}/webhook`, {
+    method: "POST",
+    headers: { "x-telegram-bot-api-secret-token": await webhookSecret(TOKEN) },
+    body: JSON.stringify({ update_id: ++state.updateId, callback_query: button }),
+  });
+  if (from !== OWNER) return sleep(700);
+  await until(() => sent.length > n, "an answer to the button");
+  return sent[n].text;
+}
+
 /** Start everything. Each test file uses its own port, so files can run in parallel. */
 export function start(port) {
   PORT = port;
@@ -117,6 +135,15 @@ export function start(port) {
         if (!next) return json({ type: "error", error: { type: "invalid_request_error", message: "no script" } }, 400);
         res.writeHead(200, { "content-type": "text/event-stream" });
         return res.end(stream(next));
+      }
+      if (req.url.startsWith("/v1beta/models/")) {
+        gemini.push({ url: req.url, key: req.headers["x-goog-api-key"], ...body });
+        const part = req.url.includes("image")
+          ? { inlineData: { mimeType: "image/png", data: PHOTO.toString("base64") } }
+          : { text: "كابشن من Gemini" };
+        return json({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: "draft", thought: true }, part] } }],
+        });
       }
       if (req.url === "/buffer") {
         const { query, variables } = body;
@@ -149,6 +176,9 @@ export function start(port) {
       ANTHROPIC_API_KEY: "test",
       TELEGRAM_API_BASE: base,
       ANTHROPIC_BASE_URL: base,
+      GEMINI_API_KEY: "gemini-key",
+      GEMINI_API_BASE: base,
+      GEMINI_IMAGE_MODEL: "test-image",
       BUFFER_API_KEY: "buffer-key",
       BUFFER_API_BASE: `${base}/buffer`,
     });
@@ -201,4 +231,4 @@ export function start(port) {
 }
 
 export const get = (path) => fetch(`http://127.0.0.1:${PORT}${path}`);
-export { PHOTO, TOKEN, calls, chat, post, posts, requests, say, sent, sleep, state, until, use };
+export { PHOTO, TOKEN, calls, chat, gemini, post, posts, press, requests, say, sent, sleep, state, until, use };

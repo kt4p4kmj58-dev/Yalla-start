@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { answer, explain } from "./claude.js";
+import { answer, explain, publishApproved } from "./claude.js";
 import { Store } from "./store.js";
 import { Telegram, webhookSecret } from "./telegram.js";
 
@@ -20,9 +20,9 @@ const HELP = `أهلاً! أنا المساعد الشخصي بتاعك 👋
 ولو بعت صورة، أقدر أستخدمها جوه الديزاين.
 
 وللنشر من خلال Buffer:
-• ارفعه على Buffer
-• انزّله على انستجرام بكرة الساعة 7 بالليل
-• كل يوم الساعة 10 اعملي بوست وحطه في Buffer مسودة
+• كل بوست بيوصلك ومعاه زرار موافقة، ولما توافق ينزل على صفحة الفيسبوك على طول
+• نزّله على انستجرام بكرة الساعة 7 بالليل
+• كل يوم الساعة 10 الصبح جهّزلي بوست أوافق عليه
 
 /content بوست جديد دلوقتي
 /list المهام والتذكيرات والملاحظات
@@ -56,13 +56,14 @@ async function image(token, env) {
 async function setup(url, env) {
   const lines = REQUIRED.map((name) => `${env[name] ? "✅" : "❌"} ${name}`);
   lines.push(env.BUFFER_API_KEY ? "✅ BUFFER_API_KEY" : "➖ BUFFER_API_KEY (اختياري، للنشر من خلال Buffer)");
+  lines.push(env.GEMINI_API_KEY ? "✅ GEMINI_API_KEY" : "➖ GEMINI_API_KEY (اختياري، للصور والمحتوى من Gemini)");
   if (env.TELEGRAM_BOT_TOKEN) {
     try {
       const telegram = new Telegram(env);
       await telegram.call("setWebhook", {
         url: `${url.origin}/webhook`,
         secret_token: await webhookSecret(env.TELEGRAM_BOT_TOKEN),
-        allowed_updates: ["message"],
+        allowed_updates: ["message", "callback_query"],
       });
       await telegram.call("setMyCommands", {
         commands: [
@@ -86,15 +87,17 @@ async function webhook(request, env, ctx) {
   const secret = request.headers.get("x-telegram-bot-api-secret-token");
   if (secret !== (await webhookSecret(env.TELEGRAM_BOT_TOKEN))) return new Response("Forbidden", { status: 403 });
 
-  const { update_id, message } = await request.json();
-  if (!message?.from || message.chat.type !== "private") return new Response("ok");
+  const { update_id, message, callback_query: button } = await request.json();
+  const from = button?.from ?? message?.from;
+  if (!from || (message && message.chat.type !== "private")) return new Response("ok");
 
   if (!env.OWNER_ID) {
+    if (!message) return new Response("ok");
     // First run: tell the owner the number to save as OWNER_ID.
-    const text = `الـ ID بتاعك هو: ${message.from.id}\nاحفظه في Cloudflare باسم OWNER_ID وابعت /start تاني.`;
+    const text = `الـ ID بتاعك هو: ${from.id}\nاحفظه في Cloudflare باسم OWNER_ID وابعت /start تاني.`;
     ctx.waitUntil(new Telegram(env).send(message.chat.id, text));
-  } else if (String(message.from.id) === env.OWNER_ID.trim()) {
-    await assistant(env).receive(update_id, message, new URL(request.url).origin);
+  } else if (String(from.id) === env.OWNER_ID.trim()) {
+    await assistant(env).receive(update_id, message ?? { button }, new URL(request.url).origin);
   }
   return new Response("ok");
 }
@@ -133,8 +136,13 @@ export class Assistant extends DurableObject {
     if (item) {
       try {
         // A second attempt means the first was cut off midway. Repeating it could save things twice.
-        if (item.attempts > 0) await this.say("الرسالة اللي فاتت اتقطعت قبل ما أخلصها. راجع /list وابعتها تاني لو لسه محتاجها.");
-        else await this.handle(item.message);
+        if (item.attempts > 0) {
+          await this.say(
+            item.message.button
+              ? "النشر اتقطع في النص. راجع Buffer الأول عشان تتأكد إذا كان البوست نزل ولا لأ."
+              : "الرسالة اللي فاتت اتقطعت قبل ما أخلصها. راجع /list وابعتها تاني لو لسه محتاجها.",
+          );
+        } else await this.handle(item.message);
       } catch (error) {
         console.error(error);
         await this.say(explain(error)).catch(console.error);
@@ -171,7 +179,34 @@ export class Assistant extends DurableObject {
     }
   }
 
+  /** A tap on a button under a proposed post. */
+  async decide(button) {
+    const [, action, id] = /^(approve|change|cancel):(\d+)$/.exec(button.data ?? "") ?? [];
+    // Only cosmetic, and Telegram refuses it for old buttons.
+    await this.telegram.call("answerCallbackQuery", { callback_query_id: button.id }).catch(console.error);
+    if (button.message) {
+      const { chat, message_id } = button.message;
+      await this.telegram.call("editMessageReplyMarkup", { chat_id: chat.id, message_id }).catch(console.error);
+    }
+    const post = action && this.store.takeProposal(Number(id));
+    if (!post) return this.say("البوست ده اتاخد فيه قرار قبل كده.");
+
+    let result;
+    if (action === "approve") {
+      try {
+        result = await publishApproved(this.env, post);
+      } catch (error) {
+        console.error(error);
+        result = `❌ ما اتنشرش: معاد البوست (${post.when.replace("T", " ")}) فات. قولّي معاد جديد.`;
+      }
+    } else if (action === "change") result = "تحب أغيّر إيه؟ الصورة ولا الكلام ولا الاتنين؟";
+    else result = "اتلغى، ومفيش حاجة اتنشرت.";
+    this.store.addExchange(`[The owner pressed "${action}" on this proposed post] ${post.text}`, result);
+    await this.say(result);
+  }
+
   async handle(message) {
+    if (message.button) return this.decide(message.button);
     const text = message.text ?? message.caption ?? "";
     switch (text.trim().split(/[\s@]/)[0]) {
       case "/start":

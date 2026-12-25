@@ -6,8 +6,15 @@ const SEEN_KEEP = 200;
 const PHOTOS_KEEP = 50;
 const DESIGNS_KEEP = 60;
 const DESIGNS_SHOWN = 20;
+const IMAGES_KEEP = 60;
 const MEDIA_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 const MEDIA_MAX_BYTES = 1_900_000; // a database row holds at most 2 MB
+
+function imageBytes(base64) {
+  const data = Buffer.from(base64, "base64");
+  if (data.length > MEDIA_MAX_BYTES) throw new Error("The image is too large. Make a simpler one.");
+  return data;
+}
 
 /** Everything the assistant remembers, in the Durable Object's private SQLite database. */
 export class Store {
@@ -24,6 +31,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS designs (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, format TEXT NOT NULL, html TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS media (token TEXT PRIMARY KEY, data BLOB NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS images (id INTEGER PRIMARY KEY AUTOINCREMENT, data BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, post TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reminders (
         id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, kind TEXT NOT NULL,
         anchor TEXT NOT NULL, repeat TEXT NOT NULL, due INTEGER NOT NULL);
@@ -101,6 +110,19 @@ export class Store {
     return row.file_id;
   }
 
+  /** Keep a generated image so that designs can use it. */
+  addImage(base64) {
+    const [{ id }] = this.all("INSERT INTO images (data) VALUES (?) RETURNING id", imageBytes(base64));
+    this.all("DELETE FROM images WHERE id <= ?", id - IMAGES_KEEP);
+    return id;
+  }
+
+  image(id) {
+    const [row] = this.all("SELECT data FROM images WHERE id = ?", id);
+    if (!row) throw new Error(`No image with id ${id}.`);
+    return Buffer.from(row.data).toString("base64");
+  }
+
   addDesign({ title, format, html }) {
     const [{ id }] = this.all("INSERT INTO designs (title, format, html) VALUES (?, ?, ?) RETURNING id", title, format, html);
     this.all("DELETE FROM designs WHERE id <= ?", id - DESIGNS_KEEP);
@@ -128,8 +150,7 @@ export class Store {
 
   /** Host an image at an address nobody can guess, and return that address. */
   publish(base64, now) {
-    const data = Buffer.from(base64, "base64");
-    if (data.length > MEDIA_MAX_BYTES) throw new Error("The image is too large to publish. Make a simpler design.");
+    const data = imageBytes(base64);
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
     this.all("DELETE FROM media WHERE created < ?", now - MEDIA_KEEP_MS);
     this.all("INSERT INTO media VALUES (?, ?, ?)", token, data, now);
@@ -138,6 +159,17 @@ export class Store {
 
   media(token) {
     return this.all("SELECT data FROM media WHERE token = ?", token)[0]?.data ?? null;
+  }
+
+  // Posts waiting for the owner's approval
+  addProposal(post) {
+    return this.all("INSERT INTO proposals (post) VALUES (?) RETURNING id", JSON.stringify(post))[0].id;
+  }
+
+  /** Take a proposal out, so that it can be decided only once. */
+  takeProposal(id) {
+    const [row] = this.all("DELETE FROM proposals WHERE id = ? RETURNING post", id);
+    return row ? JSON.parse(row.post) : null;
   }
 
   // Reminders

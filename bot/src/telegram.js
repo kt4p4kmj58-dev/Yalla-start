@@ -18,15 +18,18 @@ export class Telegram {
     return data.result;
   }
 
-  async send(chatId, text) {
-    for (const part of split(text)) {
-      await this.call("sendMessage", { chat_id: chatId, text: part });
+  /** `buttons`, when given, go under the last part. */
+  async send(chatId, text, buttons) {
+    const parts = split(text);
+    for (const [i, part] of parts.entries()) {
+      const markup = buttons && i === parts.length - 1 && { reply_markup: { inline_keyboard: buttons } };
+      await this.call("sendMessage", { chat_id: chatId, text: part, ...markup });
     }
   }
 
-  /** Send images twice: as photos to look at, and as files, which Telegram doesn't shrink, to publish. */
-  async sendImages(chatId, images) {
-    for (const type of ["photo", "document"]) {
+  /** By default images go twice: as photos to look at, and as files, which Telegram doesn't shrink. */
+  async sendImages(chatId, images, types = ["photo", "document"]) {
+    for (const type of types) {
       const form = new FormData();
       form.set("chat_id", chatId);
       const name = (i) => `design-${images[i].id}.jpg`;

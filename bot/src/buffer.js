@@ -57,6 +57,7 @@ export class BufferClient {
     if (channel.service === "instagram") {
       input.metadata = { instagram: { type: story ? "story" : "post", shouldShareToFeed: !story } };
     }
+    if (channel.service === "facebook") input.metadata = { facebook: { type: story ? "story" : "post" } };
     const { createPost } = await this.query(CREATE, { input });
     if (!createPost?.post) throw new Error(`Buffer: ${createPost?.message ?? "the post was not created"}`);
     return createPost.post;
