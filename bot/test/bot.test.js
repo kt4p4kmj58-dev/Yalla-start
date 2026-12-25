@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { webhookSecret } from "../src/telegram.js";
-import { TOKEN, calls, chat, get, post, requests, say, sent, sleep, start, state, use } from "./harness.js";
+import { PHOTO, TOKEN, calls, chat, get, post, requests, say, sent, sleep, start, state, use } from "./harness.js";
 
 start(8797);
 
@@ -48,7 +48,7 @@ test("reports bad tool input back to Claude", async () => {
 test("passes photos to Claude", async () => {
   await chat({ photo: [{ file_id: "s" }, { file_id: "l" }], caption: "إيه ده؟" }, say("صورة"));
   const [image] = requests.at(-1).messages.at(-1).content;
-  assert.equal(Buffer.from(image.source.data, "base64").toString(), "jpeg-bytes");
+  assert.equal(image.source.data, PHOTO.toString("base64"));
 });
 
 test("explains errors and keeps working", async () => {

@@ -8,7 +8,10 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0"
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@fontsource-variable/bodoni-moda": "^6.0.0",
+    "@fontsource-variable/cairo": "^6.0.0",
+    "@fontsource-variable/jost": "^6.0.0"
   },
   "devDependencies": {
     "wrangler": "^4.177.0"

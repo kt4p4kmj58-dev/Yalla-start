@@ -12,11 +12,20 @@ const HELP = `أهلاً! أنا المساعد الشخصي بتاعك 👋
 • كل يوم الساعة 9 الصبح ابعتلي مهامي
 • دوّرلي على أحسن كافيهات هادية في المعادي
 
+وللمحتوى والديزاين:
+• اعملي بوست عن روتين البشرة في الشتا
+• كاروسيل 5 صور عن تنسيق البيج
+• سكريبت ريل 30 ثانية عن شنطة السفر
+• كل يوم الساعة 10 الصبح ابعتلي بوست بالديزاين والكابشن
+ولو بعت صورة، أقدر أستخدمها جوه الديزاين.
+
+/content بوست جديد دلوقتي
 /list المهام والتذكيرات والملاحظات
 /new محادثة جديدة (المهام والتذكيرات والملاحظات بتفضل محفوظة)`;
 
 const REQUIRED = ["TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "OWNER_ID"];
 const MAX_VOICE_SECONDS = 600;
+const CONTENT_REQUEST = "اعملي بوست جديد للنشر النهارده: الديزاين والكابشن والهاشتاجات. اختار الفكرة بنفسك.";
 
 export default {
   async fetch(request, env, ctx) {
@@ -40,6 +49,7 @@ async function setup(url, env) {
       });
       await telegram.call("setMyCommands", {
         commands: [
+          { command: "content", description: "بوست جديد: ديزاين وكابشن" },
           { command: "list", description: "المهام والتذكيرات والملاحظات" },
           { command: "new", description: "محادثة جديدة" },
           { command: "help", description: "بتعمل إيه؟" },
@@ -150,10 +160,17 @@ export class Assistant extends DurableObject {
         return this.say("بدأنا محادثة جديدة ✨");
     }
 
+    if (/^\/content\b/.test(text)) {
+      const topic = text.replace(/^\/content(@\w+)?/, "").trim();
+      const request = topic ? `${CONTENT_REQUEST} الموضوع: ${topic}` : CONTENT_REQUEST;
+      return this.reply([{ type: "text", text: request }], request);
+    }
+
     const from = message.forward_origin ? "[Forwarded message] " : "";
     if (message.photo) {
-      const data = await this.telegram.download(message.photo.at(-1).file_id);
-      const record = `${from}[Photo] ${text}`.trim();
+      const { file_id } = message.photo.at(-1);
+      const data = await this.telegram.download(file_id);
+      const record = `${from}[Photo id ${this.store.addPhoto(file_id)}] ${text}`.trim();
       const image = { type: "image", source: { type: "base64", media_type: "image/jpeg", data } };
       return this.reply([image, { type: "text", text: record }], record);
     }
@@ -175,7 +192,7 @@ export class Assistant extends DurableObject {
     typing();
     const timer = setInterval(typing, 4500);
     try {
-      await this.say(await answer({ env: this.env, store: this.store, content, record }));
+      await this.say(await answer({ env: this.env, store: this.store, telegram: this.telegram, content, record }));
     } finally {
       clearInterval(timer);
     }

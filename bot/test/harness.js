@@ -23,7 +23,46 @@ const say = (text) => ({ stop_reason: "end_turn", content: [{ type: "text", text
 const use = (name, input) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_1", name, input }] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function until(check, what, timeout = 20000) {
+// A 1x1 image, standing in for a photo the owner sent.
+const PHOTO = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+/** Encode a response the way the Claude API streams it. */
+function stream({ stop_reason, content }) {
+  const message = {
+    id: "msg_1",
+    type: "message",
+    role: "assistant",
+    model: "fake",
+    content: [],
+    stop_reason: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  };
+  const events = [{ type: "message_start", message }];
+  content.forEach((block, index) => {
+    const isText = block.type === "text";
+    events.push(
+      { type: "content_block_start", index, content_block: isText ? { ...block, text: "" } : { ...block, input: {} } },
+      {
+        type: "content_block_delta",
+        index,
+        delta: isText
+          ? { type: "text_delta", text: block.text }
+          : { type: "input_json_delta", partial_json: JSON.stringify(block.input) },
+      },
+      { type: "content_block_stop", index },
+    );
+  });
+  events.push(
+    { type: "message_delta", delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 1 } },
+    { type: "message_stop" },
+  );
+  return events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+}
+
+async function until(check, what, timeout = 60000) {
   for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
     const value = await check();
     if (value) return value;
@@ -56,24 +95,30 @@ export function start(port) {
   PORT = port;
   before(async () => {
     fake = createServer(async (req, res) => {
-      let body = "";
-      for await (const chunk of req) body += chunk;
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks);
+      const type = req.headers["content-type"] ?? "";
+      const body = type.startsWith("multipart/")
+        ? Object.fromEntries(await new Response(raw, { headers: { "content-type": type } }).formData())
+        : raw.length && JSON.parse(raw);
       const json = (value, status = 200) => {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
       };
       if (req.url.startsWith("/v1/messages")) {
-        requests.push(JSON.parse(body));
+        requests.push(body);
         const next = state.script.shift();
         if (!next) return json({ type: "error", error: { type: "invalid_request_error", message: "no script" } }, 400);
-        return json({ id: "msg_1", type: "message", role: "assistant", model: "fake", usage: {}, ...next });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return res.end(stream(next));
       }
-      if (req.url.startsWith("/file/")) return res.end("jpeg-bytes");
+      if (req.url.startsWith("/file/")) return res.end(PHOTO);
       const method = req.url.split("/").at(-1);
       if (method === "sendMessage") {
         if (state.failSends > 0) return (state.failSends--, json({ ok: false, description: "down" }, 500));
-        sent.push(JSON.parse(body));
-      } else calls.push({ method, body: JSON.parse(body) });
+        sent.push(body);
+      } else calls.push({ method, body });
       json({ ok: true, result: method === "getFile" ? { file_path: "photos/1.jpg" } : {} });
     });
     await new Promise((r) => fake.listen(0, "127.0.0.1", r));
@@ -140,4 +185,4 @@ export function start(port) {
 }
 
 export const get = (path) => fetch(`http://127.0.0.1:${PORT}${path}`);
-export { TOKEN, calls, chat, post, requests, say, sent, sleep, state, until, use };
+export { PHOTO, TOKEN, calls, chat, post, requests, say, sent, sleep, state, until, use };

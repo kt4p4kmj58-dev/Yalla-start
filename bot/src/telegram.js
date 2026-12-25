@@ -9,8 +9,9 @@ export class Telegram {
   async call(method, body) {
     const res = await fetch(`${this.base}/bot${this.token}/${method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      ...(body instanceof FormData
+        ? { body }
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
     const data = await res.json();
     if (!data.ok) throw new Error(`Telegram ${method}: ${data.description}`);
@@ -20,6 +21,24 @@ export class Telegram {
   async send(chatId, text) {
     for (const part of split(text)) {
       await this.call("sendMessage", { chat_id: chatId, text: part });
+    }
+  }
+
+  /** Send images twice: as photos to look at, and as files, which Telegram doesn't shrink, to publish. */
+  async sendImages(chatId, images) {
+    for (const type of ["photo", "document"]) {
+      const form = new FormData();
+      form.set("chat_id", chatId);
+      const name = (i) => `design-${images[i].id}.jpg`;
+      const file = (i) => new File([Buffer.from(images[i].data, "base64")], name(i), { type: "image/jpeg" });
+      if (images.length === 1) {
+        form.set(type, file(0));
+        await this.call(type === "photo" ? "sendPhoto" : "sendDocument", form);
+      } else {
+        form.set("media", JSON.stringify(images.map((_, i) => ({ type, media: `attach://file${i}` }))));
+        images.forEach((_, i) => form.set(`file${i}`, file(i)));
+        await this.call("sendMediaGroup", form);
+      }
     }
   }
 

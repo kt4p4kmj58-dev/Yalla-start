@@ -4,6 +4,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "rules": [{ "type": "Data", "globs": ["**/*.woff2"], "fallthrough": true }],
   "observability": { "enabled": true },
   // Keep variables that were edited in the Cloudflare dashboard.
   "keep_vars": true,
@@ -14,6 +15,8 @@
   },
   // Transcribes voice notes.
   "ai": { "binding": "AI" },
+  // Turns designs into images.
+  "browser": { "binding": "BROWSER" },
   "durable_objects": {
     "bindings": [{ "name": "ASSISTANT", "class_name": "Assistant" }]
   },

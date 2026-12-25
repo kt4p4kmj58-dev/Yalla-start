@@ -3,6 +3,9 @@ import { REPEATS, nextOccurrence, toLocal, toUtc } from "./time.js";
 const HISTORY_MAX = 60;
 const HISTORY_KEEP = 30;
 const SEEN_KEEP = 200;
+const PHOTOS_KEEP = 50;
+const DESIGNS_KEEP = 60;
+const DESIGNS_SHOWN = 20;
 
 /** Everything the assistant remembers, in the Durable Object's private SQLite database. */
 export class Store {
@@ -15,6 +18,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS photos (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS designs (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, format TEXT NOT NULL, html TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reminders (
         id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, kind TEXT NOT NULL,
         anchor TEXT NOT NULL, repeat TEXT NOT NULL, due INTEGER NOT NULL);
@@ -77,6 +82,35 @@ export class Store {
     const [row] = this.all(`DELETE FROM ${table} WHERE id = ? RETURNING id, text`, id);
     if (!row) throw new Error(`No item with id ${id} in ${table}.`);
     return row;
+  }
+
+  // Photos the owner sent, and designs made for them
+  addPhoto(fileId) {
+    const [{ id }] = this.all("INSERT INTO photos (file_id) VALUES (?) RETURNING id", fileId);
+    this.all("DELETE FROM photos WHERE id <= ?", id - PHOTOS_KEEP);
+    return id;
+  }
+
+  photo(id) {
+    const [row] = this.all("SELECT file_id FROM photos WHERE id = ?", id);
+    if (!row) throw new Error(`No photo with id ${id}. Ask the owner to send it again.`);
+    return row.file_id;
+  }
+
+  addDesign({ title, format, html }) {
+    const [{ id }] = this.all("INSERT INTO designs (title, format, html) VALUES (?, ?, ?) RETURNING id", title, format, html);
+    this.all("DELETE FROM designs WHERE id <= ?", id - DESIGNS_KEEP);
+    return id;
+  }
+
+  design(id) {
+    const [row] = this.all("SELECT * FROM designs WHERE id = ?", id);
+    if (!row) throw new Error(`No design with id ${id}.`);
+    return row;
+  }
+
+  recentDesigns() {
+    return this.all("SELECT id, title, format FROM designs ORDER BY id DESC LIMIT ?", DESIGNS_SHOWN);
   }
 
   // Reminders
