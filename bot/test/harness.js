@@ -14,6 +14,11 @@ let PORT;
 const TOKEN = "123:test";
 const OWNER = 42;
 const sent = []; // sendMessage bodies
+const posts = []; // posts created in Buffer
+const CHANNELS = [
+  { id: "ig", name: "brandmarwa", service: "instagram" },
+  { id: "tt", name: "brandmarwa", service: "tiktok" },
+];
 const calls = []; // other Telegram methods
 const requests = []; // Claude request bodies
 const state = { failSends: 0, updateId: 100, script: [] };
@@ -113,6 +118,15 @@ export function start(port) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         return res.end(stream(next));
       }
+      if (req.url === "/buffer") {
+        const { query, variables } = body;
+        if (query.includes("account")) return json({ data: { account: { organizations: [{ id: "org" }] } } });
+        if (query.includes("channels(")) return json({ data: { channels: CHANNELS } });
+        posts.push({ key: req.headers.authorization, ...variables.input });
+        if (variables.input.channelId === "tt")
+          return json({ data: { createPost: { message: "TikTok is disconnected" } } });
+        return json({ data: { createPost: { post: { id: "p1", dueAt: variables.input.dueAt ?? null } } } });
+      }
       if (req.url.startsWith("/file/")) return res.end(PHOTO);
       const method = req.url.split("/").at(-1);
       if (method === "sendMessage") {
@@ -135,6 +149,8 @@ export function start(port) {
       ANTHROPIC_API_KEY: "test",
       TELEGRAM_API_BASE: base,
       ANTHROPIC_BASE_URL: base,
+      BUFFER_API_KEY: "buffer-key",
+      BUFFER_API_BASE: `${base}/buffer`,
     });
     writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config));
     worker = spawn(
@@ -185,4 +201,4 @@ export function start(port) {
 }
 
 export const get = (path) => fetch(`http://127.0.0.1:${PORT}${path}`);
-export { PHOTO, TOKEN, calls, chat, post, requests, say, sent, sleep, state, until, use };
+export { PHOTO, TOKEN, calls, chat, post, posts, requests, say, sent, sleep, state, until, use };

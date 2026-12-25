@@ -19,6 +19,11 @@ const HELP = `أهلاً! أنا المساعد الشخصي بتاعك 👋
 • كل يوم الساعة 10 الصبح ابعتلي بوست بالديزاين والكابشن
 ولو بعت صورة، أقدر أستخدمها جوه الديزاين.
 
+وللنشر من خلال Buffer:
+• ارفعه على Buffer
+• انزّله على انستجرام بكرة الساعة 7 بالليل
+• كل يوم الساعة 10 اعملي بوست وحطه في Buffer مسودة
+
 /content بوست جديد دلوقتي
 /list المهام والتذكيرات والملاحظات
 /new محادثة جديدة (المهام والتذكيرات والملاحظات بتفضل محفوظة)`;
@@ -32,13 +37,25 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/setup") return setup(url, env);
     if (request.method === "POST" && url.pathname === "/webhook") return webhook(request, env, ctx);
+    const media = /^\/media\/([0-9a-f]{32})\.jpg$/.exec(url.pathname);
+    if (media && (request.method === "GET" || request.method === "HEAD")) return image(media[1], env);
     return new Response("Not found", { status: 404 });
   },
 };
 
+const assistant = (env) => env.ASSISTANT.get(env.ASSISTANT.idFromName("owner"));
+
+/** Serves a design to Buffer, which fetches it when the post is due. */
+async function image(token, env) {
+  const data = await assistant(env).media(token);
+  if (!data) return new Response("Not found", { status: 404 });
+  return new Response(data, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" } });
+}
+
 /** Connects Telegram to this Worker. Safe to open more than once, by anyone. */
 async function setup(url, env) {
   const lines = REQUIRED.map((name) => `${env[name] ? "✅" : "❌"} ${name}`);
+  lines.push(env.BUFFER_API_KEY ? "✅ BUFFER_API_KEY" : "➖ BUFFER_API_KEY (اختياري، للنشر من خلال Buffer)");
   if (env.TELEGRAM_BOT_TOKEN) {
     try {
       const telegram = new Telegram(env);
@@ -77,7 +94,7 @@ async function webhook(request, env, ctx) {
     const text = `الـ ID بتاعك هو: ${message.from.id}\nاحفظه في Cloudflare باسم OWNER_ID وابعت /start تاني.`;
     ctx.waitUntil(new Telegram(env).send(message.chat.id, text));
   } else if (String(message.from.id) === env.OWNER_ID.trim()) {
-    await env.ASSISTANT.get(env.ASSISTANT.idFromName("owner")).receive(update_id, message);
+    await assistant(env).receive(update_id, message, new URL(request.url).origin);
   }
   return new Response("ok");
 }
@@ -94,7 +111,12 @@ export class Assistant extends DurableObject {
     this.owner = env.OWNER_ID?.trim();
   }
 
-  async receive(updateId, message) {
+  media(token) {
+    return this.store.media(token);
+  }
+
+  async receive(updateId, message, origin) {
+    this.store.origin = origin;
     if (this.store.enqueue(updateId, message)) await this.ctx.storage.setAlarm(Date.now());
   }
 
