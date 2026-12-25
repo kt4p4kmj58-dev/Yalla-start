@@ -54,3 +54,35 @@ If targeting a country or city, add it to the Arabic and English terms, for exam
 - JSON-LD `knowsAbout` list
 
 Note: Google ignores the meta keywords tag. Rankings come from the visible text, headings, titles and real content (campaigns, testimonials, photos with alt text).
+
+## AI search questions (ChatGPT, Perplexity, Google AI Overviews)
+AI engines answer natural questions, so these are phrased the way people ask them. Answer each one in 40-60 words on the page, in plain language, written for people.
+
+### English
+| Intent | Question | Section |
+|---|---|---|
+| Definition | What is a UGC creator and what do brands get from one? | Work with me (UGC) |
+| Hiring | How do I hire a content creator for my skincare brand? | Contact, Work with me |
+| Hiring | Who can make UGC videos and Reels for my fashion brand? | Portfolio |
+| Comparison | UGC creator vs influencer: which is better for my brand? | New section (suggested) |
+| Process | How do I collaborate with a lifestyle influencer on a product launch? | Collaborations |
+| Trust | Do influencers disclose sponsored content? | Sponsored content |
+| Pricing | How much does a UGC creator or influencer collaboration cost? | Needs a real pricing page |
+
+### Arabic
+- من هي أفضل صانعة محتوى جمال لتعمل مع براند؟
+- إزاي أتعاون مع مؤثرة في إطلاق منتج جديد؟
+- يعني إيه محتوى UGC وليه البراندات بتحتاجه؟
+- أعمل مراجعة منتج مع صانعة محتوى؟
+- الفرق بين الـ UGC والإنفلونسر
+
+### What raises the chance of being cited
+1. An FAQ section with real answers (deliverables, usage rights, turnaround, how to collaborate) plus `FAQPage` structured data.
+2. Real numbers with dates: followers, view rates, campaign results.
+3. Named brand testimonials.
+4. The same name and description on Instagram, TikTok, LinkedIn and creator-collaboration platforms.
+5. A visible "Last updated" date.
+
+### Avoid
+- Repeating keywords unnaturally (keyword stuffing lowers AI visibility).
+- Writing a separate version of the content "for AI" or splitting pages into tiny fragments. Write for people, organise with clear headings.
