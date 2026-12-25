@@ -235,13 +235,34 @@ function create(request) {
   const recent = JSON.parse(get('RECENT') || '[]');
   const post = write(`${request}\n\nIdeas already used, don't repeat them: ${JSON.stringify(recent)}`);
   if (post.reply && !post.caption) return say(post.reply);
-  post.photo = draw(post);
+  illustrate(post);
   set('RECENT', JSON.stringify([...recent, post.title].slice(-30)));
-  propose(post);
+}
+
+/** Draw the picture and propose the post. Without paid image access, ask the owner for the picture. */
+function illustrate(post) {
+  let photo;
+  try {
+    photo = draw(post);
+  } catch (error) {
+    if (error.code !== 429) throw error;
+    set('WAITING', store(post));
+    say(post.caption);
+    say('الكابشن جاهز 👆 والصورة تتعمل مجاناً من تطبيق Gemini:\n1. انسخ الرسالة الجاية كلها وابعتها لـ Gemini.\n2. احفظ الصورة وابعتها هنا من غير كلام.\nوهركّبها على الكابشن ده وأعرضهم للموافقة.');
+    return say(picturePrompt(post));
+  }
+  propose({ ...post, photo });
 }
 
 /** The owner's own picture is used as it is, and so are their words if they sent any. */
 function ownPhoto(fileId, caption) {
+  const waiting = get('WAITING');
+  const ready = !caption && waiting && load(waiting);
+  if (ready) {
+    drop('WAITING');
+    discard(waiting);
+    return propose({ ...ready, photo: fileId, own: true });
+  }
   const post = caption ? { caption } : write('Write a post to go with this picture.', download(fileId));
   propose({ title: post.title || '', caption: post.caption, format: 'post', photo: fileId, own: true });
 }
@@ -255,7 +276,8 @@ function revise(post, change) {
     if (!next.caption) throw new Error('Gemini ما كتبش كابشن.');
     const samePicture = own || ['imagePrompt', 'headline', 'format'].every((key) => (next[key] || '') === (post[key] || ''));
     if (own) say('هعدّل الكلام بس، لأن الصورة دي بتاعتك.');
-    propose(samePicture ? { ...post, ...next, photo, format: post.format } : { ...next, photo: draw(next) });
+    if (samePicture) propose({ ...post, ...next, photo, format: post.format });
+    else illustrate(next);
   } catch (error) {
     propose(post); // give the previous version back
     throw error;
@@ -303,13 +325,17 @@ function write(request, picture) {
   return post;
 }
 
-/** Returns the picture as a blob. */
-function draw(post) {
+function picturePrompt(post) {
   const words = post.headline
     ? `Set exactly this Arabic headline on the picture, right to left, with correctly joined letters, large and easy to read on a phone: "${post.headline}". No other text.`
     : 'No text in the picture.';
+  return `Create an image, aspect ratio ${FORMATS[post.format]}.\n${post.imagePrompt}\n\n${BRAND}\n\n${words} No logos or watermarks. No real, identifiable person.`;
+}
+
+/** Returns the picture as a blob. */
+function draw(post) {
   const result = gemini(IMAGE_MODEL, {
-    contents: [{ role: 'user', parts: [{ text: `${post.imagePrompt}\n\n${BRAND}\n\n${words} No logos or watermarks. No real, identifiable person.` }] }],
+    contents: [{ role: 'user', parts: [{ text: picturePrompt(post) }] }],
     generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: FORMATS[post.format] } },
   });
   const image = result.filter((p) => p.inlineData).pop();
@@ -323,11 +349,7 @@ function draw(post) {
 function propose(post) {
   const sent = telegram('sendPhoto', { chat_id: get('OWNER_ID'), photo: post.photo });
   const saved = { ...post, photo: sent.photo[sent.photo.length - 1].file_id };
-  const id = Utilities.getUuid().slice(0, 8);
-  set(`POST_${id}`, JSON.stringify(saved));
-  const index = [...JSON.parse(get('POSTS') || '[]'), id];
-  index.splice(0, Math.max(0, index.length - 30)).forEach((old) => drop(`POST_${old}`));
-  set('POSTS', JSON.stringify(index));
+  const id = store(saved);
 
   say(saved.caption);
   const rows = [[{ text: '✅ موافق، انشره', callback_data: `ok:${id}` }]];
@@ -335,6 +357,16 @@ function propose(post) {
   rows.push([{ text: '✏️ عدّله', callback_data: `edit:${id}` }, { text: '❌ إلغاء', callback_data: `no:${id}` }]);
   const words = saved.headline ? `\nراجع الكلام اللي على الصورة، المفروض يكون: ${saved.headline}` : '';
   say(`الموافقة بتنشر على صفحة الفيسبوك فوراً.${words}`, rows);
+}
+
+/** Keep a post until it is decided, and return its id. */
+function store(post) {
+  const id = Utilities.getUuid().slice(0, 8);
+  set(`POST_${id}`, JSON.stringify(post));
+  const index = [...JSON.parse(get('POSTS') || '[]'), id];
+  index.splice(0, Math.max(0, index.length - 30)).forEach((old) => drop(`POST_${old}`));
+  set('POSTS', JSON.stringify(index));
+  return id;
 }
 
 const load = (id) => JSON.parse(get(`POST_${id}`) || 'null');
@@ -445,7 +477,9 @@ function fetchJson(service, url, options) {
   }
   if (code >= 200 && code < 300 && body) return body;
   const detail = body && ((body.error && body.error.message) || body.description || (body.errors && body.errors[0] && body.errors[0].message));
-  throw new Error(`${service} (${code}): ${detail || 'خطأ من غير تفاصيل'}`);
+  const failure = new Error(`${service} (${code}): ${detail || 'خطأ من غير تفاصيل'}`);
+  failure.code = code;
+  throw failure;
 }
 
 const json = (body) => ({ method: 'post', contentType: 'application/json', payload: JSON.stringify(body) });

@@ -28,7 +28,7 @@ const response = (status, body, type) => ({
 
 function world(properties = { ...KEYS, OWNER_ID: '42' }) {
   w = { props: { ...properties }, inbox: [], sent: [], photos: 0, posts: [], files: [], driveBroken: false, images: 0, writes: [], logs: [], triggers: [],
-    now: new Date('2027-01-10T06:00:00Z'), post: POST, pages: [PAGE], bufferAnswer: null, bufferStatus: 200, failImage: false, update: 1 };
+    now: new Date('2027-01-10T06:00:00Z'), post: POST, pages: [PAGE], bufferAnswer: null, bufferStatus: 200, failImage: false, noQuota: false, update: 1 };
   const fetch = (url, { payload, headers = {} } = {}) => {
     const body = typeof payload === 'string' ? JSON.parse(payload) : payload;
     if (url.includes('api.telegram.org/file/')) return response(200, '');
@@ -47,6 +47,7 @@ function world(properties = { ...KEYS, OWNER_ID: '42' }) {
       if (!body) return response(200, { name: 'model' });
       if (url.includes('nano-banana')) {
         w.images++;
+        if (w.noQuota) return response(429, { error: { message: 'limit: 0' } });
         if (w.failImage) return response(200, { candidates: [{ finishReason: 'IMAGE_SAFETY' }] });
         w.imageRequest = body;
         return response(200, { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] } }] });
@@ -237,6 +238,21 @@ test('keeps the post when a new picture fails', () => {
   w.failImage = false;
   press('ok');
   assert.equal(w.posts.length, 1);
+});
+
+test('without paid images, asks for a picture and joins it to the caption', () => {
+  w.noQuota = true;
+  text('موضوع');
+  assert.match(last().text, /aspect ratio 4:5[^]*بشرتك عطشانة/);
+  assert.ok(w.sent.some((m) => m.text === POST.caption));
+  assert.equal(buttons().length, 0);
+  receive({ photo: [{ file_id: 's' }, { file_id: 'from-gemini' }] });
+  assert.equal(w.writes.length, 1);
+  assert.ok(!buttons().some((b) => b.callback_data.startsWith('image')));
+  press('ok');
+  assert.equal(w.posts[0].text, POST.caption);
+  assert.equal(w.props.POSTS, '[]');
+  assert.equal(w.props.WAITING, undefined);
 });
 
 test('asks which page when there are several', () => {
