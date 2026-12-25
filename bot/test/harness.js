@@ -1,0 +1,143 @@
+// Test harness: runs the real Worker in Cloudflare's local runtime against fake Telegram and Claude servers.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+import { webhookSecret } from "../src/telegram.js";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+let PORT;
+const TOKEN = "123:test";
+const OWNER = 42;
+const sent = []; // sendMessage bodies
+const calls = []; // other Telegram methods
+const requests = []; // Claude request bodies
+const state = { failSends: 0, updateId: 100, script: [] };
+let worker, fake, dir;
+
+const say = (text) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] });
+const use = (name, input) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_1", name, input }] });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function until(check, what, timeout = 20000) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
+    const value = await check();
+    if (value) return value;
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+async function post(message, { id = ++state.updateId, from = OWNER, secret } = {}) {
+  return fetch(`http://127.0.0.1:${PORT}/webhook`, {
+    method: "POST",
+    headers: { "x-telegram-bot-api-secret-token": secret ?? (await webhookSecret(TOKEN)) },
+    body: JSON.stringify({
+      update_id: id,
+      message: { from: { id: from }, chat: { id: from, type: "private" }, ...message },
+    }),
+  });
+}
+
+/** Send a message as the owner and wait for the next reply. */
+async function chat(message, ...responses) {
+  state.script = responses;
+  const n = sent.length;
+  assert.equal((await post(typeof message === "string" ? { text: message } : message)).status, 200);
+  await until(() => sent.length > n, "a reply");
+  return sent[n].text;
+}
+
+/** Start everything. Each test file uses its own port, so files can run in parallel. */
+export function start(port) {
+  PORT = port;
+  before(async () => {
+    fake = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const json = (value, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(value));
+      };
+      if (req.url.startsWith("/v1/messages")) {
+        requests.push(JSON.parse(body));
+        const next = state.script.shift();
+        if (!next) return json({ type: "error", error: { type: "invalid_request_error", message: "no script" } }, 400);
+        return json({ id: "msg_1", type: "message", role: "assistant", model: "fake", usage: {}, ...next });
+      }
+      if (req.url.startsWith("/file/")) return res.end("jpeg-bytes");
+      const method = req.url.split("/").at(-1);
+      if (method === "sendMessage") {
+        if (state.failSends > 0) return (state.failSends--, json({ ok: false, description: "down" }, 500));
+        sent.push(JSON.parse(body));
+      } else calls.push({ method, body: JSON.parse(body) });
+      json({ ok: true, result: method === "getFile" ? { file_path: "photos/1.jpg" } : {} });
+    });
+    await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${fake.address().port}`;
+
+    dir = mkdtempSync(join(tmpdir(), "bot-test-"));
+    const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+    delete config.ai; // Workers AI has no local version
+    delete config.$schema;
+    config.main = join(root, "src/index.js");
+    Object.assign(config.vars, {
+      TELEGRAM_BOT_TOKEN: TOKEN,
+      OWNER_ID: String(OWNER),
+      ANTHROPIC_API_KEY: "test",
+      TELEGRAM_API_BASE: base,
+      ANTHROPIC_BASE_URL: base,
+    });
+    writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config));
+    worker = spawn(
+      process.execPath,
+      [
+        join(root, "node_modules/wrangler/bin/wrangler.js"),
+        "dev",
+        "--config",
+        join(dir, "wrangler.json"),
+        "--port",
+        String(PORT),
+        "--inspector-port",
+        "0",
+        "--ip",
+        "127.0.0.1",
+        "--persist-to",
+        join(dir, "state"),
+      ],
+      {
+        cwd: root,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+        env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" },
+      },
+    );
+    let log = "";
+    worker.stdout.on("data", (d) => (log += d));
+    worker.stderr.on("data", (d) => (log += d));
+    await until(
+      () =>
+        fetch(`http://127.0.0.1:${PORT}/`).then(
+          (r) => r.status === 404,
+          () => false,
+        ),
+      "wrangler dev",
+      60000,
+    ).catch((e) => {
+      throw new Error(`${e.message}\n${log}`);
+    });
+  });
+
+  after(() => {
+    if (worker) process.kill(-worker.pid, "SIGTERM");
+    fake?.close();
+    fake?.closeAllConnections();
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+}
+
+export const get = (path) => fetch(`http://127.0.0.1:${PORT}${path}`);
+export { TOKEN, calls, chat, post, requests, say, sent, sleep, state, until, use };

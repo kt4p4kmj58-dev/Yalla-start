@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "marwasalahbot",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // Keep variables that were edited in the Cloudflare dashboard.
+  "keep_vars": true,
+  "vars": {
+    "TIMEZONE": "Africa/Cairo",
+    "MODEL": "claude-opus-5-6",
+    "EFFORT": "medium"
+  },
+  // Transcribes voice notes.
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [{ "name": "ASSISTANT", "class_name": "Assistant" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Assistant"] }]
+}
