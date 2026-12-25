@@ -6,7 +6,6 @@
  *   TELEGRAM_BOT_TOKEN   من @BotFather
  *   GEMINI_API_KEY       من aistudio.google.com/apikey
  *   BUFFER_API_KEY       من إعدادات Buffer ← API
- *   CLOUDINARY_URL       من لوحة Cloudinary، شكله cloudinary://KEY:SECRET@CLOUD
  * بعدها شغّل الدالة setup.
  */
 
@@ -36,6 +35,7 @@ Never invent results, prices, testimonials, collaborations or personal experienc
 Pictures are illustrations: no Marwa, no other real person, no real brand's product or logo.`;
 
 const FORMATS = { post: '4:5', square: '1:1', story: '9:16' };
+const KEEP_PICTURES_MS = 7 * 24 * 60 * 60 * 1000;
 const HELP = `أهلاً! أنا بوت المحتوى بتاعك 👋
 
 اكتب أي موضوع، وهيوصلك بوست بالصورة والكابشن للموافقة. مثلاً: روتين البشرة في الشتا
@@ -76,8 +76,9 @@ function setup() {
   check('Gemini', () => {
     [TEXT_MODEL, IMAGE_MODEL].forEach((model) => gemini(model, null));
   });
-  check('Cloudinary', () => {
-    cloudinary('/ping', null);
+  check('Google Drive', () => {
+    const dot = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    host(Utilities.newBlob(Utilities.base64Decode(dot), 'image/gif', 'test'));
   });
   check('Buffer', () => `: ${facebookPages().map((p) => p.displayName || p.name).join('، ') || 'مفيش صفحة فيسبوك متوصلة'}`);
 
@@ -424,7 +425,7 @@ function secret(name) {
 /** Error text that is safe to show: network errors can contain the bot token. */
 function clean(error) {
   let text = String((error && error.message) || error);
-  ['TELEGRAM_BOT_TOKEN', 'GEMINI_API_KEY', 'BUFFER_API_KEY', 'CLOUDINARY_URL'].forEach((name) => {
+  ['TELEGRAM_BOT_TOKEN', 'GEMINI_API_KEY', 'BUFFER_API_KEY'].forEach((name) => {
     const value = (get(name) || '').trim();
     if (value) text = text.split(value).join('***');
   });
@@ -490,16 +491,43 @@ function buffer(query, variables) {
   return result.data;
 }
 
-function cloudinary(path, payload) {
-  const [, key, password, cloud] = /cloudinary:\/\/([^:]+):([^@]+)@([\w-]+)/.exec(secret('CLOUDINARY_URL')) || [];
-  if (!cloud) throw new Error('CLOUDINARY_URL لازم يكون بالشكل cloudinary://KEY:SECRET@CLOUD');
-  const headers = { Authorization: `Basic ${Utilities.base64Encode(`${key}:${password}`)}` };
-  const options = payload ? { method: 'post', payload, headers } : { headers };
-  return fetchJson('Cloudinary', `https://api.cloudinary.com/v1_1/${cloud}${path}`, options);
+/**
+ * Buffer collects the picture from a public address when it publishes. The picture goes into
+ * the bot's own Drive folder, open to anyone who has its link, and is removed after a week.
+ */
+function host(blob) {
+  const folder = pictureFolder();
+  const old = folder.getFiles();
+  while (old.hasNext()) {
+    const file = old.next();
+    if (Date.now() - file.getDateCreated().getTime() > KEEP_PICTURES_MS) file.setTrashed(true);
+  }
+  const file = folder.createFile(blob.setContentType('image/jpeg').setName('post.jpg'));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  // Drive's sharing links open a web page; this address gives the picture itself.
+  // Check it the way Buffer will see it, since sharing can take a few seconds to apply.
+  const url = `https://lh3.googleusercontent.com/d/${file.getId()}`;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (response.getResponseCode() === 200 && /^image\//.test(response.getBlob().getContentType())) return url;
+    Utilities.sleep(2000);
+  }
+  file.setTrashed(true);
+  throw new Error('رابط الصورة على Google Drive ما اشتغلش.');
 }
 
-/** Buffer collects the picture from a public address when it publishes. */
-function host(blob) {
-  const file = `data:image/jpeg;base64,${Utilities.base64Encode(blob.getBytes())}`;
-  return cloudinary('/image/upload', { file }).secure_url;
+function pictureFolder() {
+  const id = get('FOLDER_ID');
+  if (id) {
+    try {
+      const folder = DriveApp.getFolderById(id);
+      if (!folder.isTrashed()) return folder;
+    } catch (error) {
+      // deleted by hand: make a new one below
+    }
+  }
+  const folder = DriveApp.createFolder('Marwa Bot - صور البوستات');
+  set('FOLDER_ID', folder.getId());
+  return folder;
 }

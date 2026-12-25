@@ -8,21 +8,26 @@ const vm = require('node:vm');
 
 const code = readFileSync(join(__dirname, '../Code.gs'), 'utf8');
 const KEYS = {
-  TELEGRAM_BOT_TOKEN: '123:secret', GEMINI_API_KEY: 'gem', BUFFER_API_KEY: 'buf', CLOUDINARY_URL: 'cloudinary://k:s@cloud',
+  TELEGRAM_BOT_TOKEN: '123:secret', GEMINI_API_KEY: 'gem', BUFFER_API_KEY: 'buf',
 };
 const POST = { reply: '', title: 'الشتا', caption: 'كابشن #شتا', headline: 'بشرتك عطشانة', imagePrompt: 'a jar', format: 'post' };
 const PAGE = { id: 'fb1', name: 'Brand Marwa', service: 'facebook' };
 let w; // the fake world
 
-const blob = (data) => ({ getBytes: () => Buffer.from(data) });
-const response = (status, body) => ({
+const blob = (data, type) => ({
+  getBytes: () => Buffer.from(data),
+  getContentType: () => type,
+  setContentType(next) { type = next; return this; },
+  setName() { return this; },
+});
+const response = (status, body, type) => ({
   getResponseCode: () => status,
   getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)),
-  getBlob: () => blob('photo-bytes'),
+  getBlob: () => blob('photo-bytes', type),
 });
 
 function world(properties = { ...KEYS, OWNER_ID: '42' }) {
-  w = { props: { ...properties }, inbox: [], sent: [], photos: 0, posts: [], uploads: 0, images: 0, writes: [], logs: [], triggers: [],
+  w = { props: { ...properties }, inbox: [], sent: [], photos: 0, posts: [], files: [], driveBroken: false, images: 0, writes: [], logs: [], triggers: [],
     now: new Date('2027-01-10T06:00:00Z'), post: POST, pages: [PAGE], bufferAnswer: null, bufferStatus: 200, failImage: false, update: 1 };
   const fetch = (url, { payload, headers = {} } = {}) => {
     const body = typeof payload === 'string' ? JSON.parse(payload) : payload;
@@ -55,13 +60,25 @@ function world(properties = { ...KEYS, OWNER_ID: '42' }) {
       w.posts.push(body.variables.input);
       return response(w.bufferStatus, w.bufferStatus === 200 ? { data: { createPost: w.bufferAnswer || { post: { id: 'p' } } } } : 'oops');
     }
-    if (url.startsWith('https://api.cloudinary.com/v1_1/cloud/')) {
-      assert.equal(headers.Authorization, `Basic ${Buffer.from('k:s').toString('base64')}`);
-      if (!body) return response(200, { status: 'ok' });
-      w.uploads++;
-      return response(200, { secure_url: 'https://res.cloudinary.com/x.jpg' });
+    if (url.startsWith('https://lh3.googleusercontent.com/d/')) {
+      const file = w.files.find((f) => url.endsWith(`/${f.id}`));
+      return response(file.shared && !w.driveBroken ? 200 : 403, '', 'image/jpeg');
     }
     throw new Error(`Unexpected request ${url}`);
+  };
+  const folder = {
+    getId: () => 'folder',
+    isTrashed: () => false,
+    getFiles: () => {
+      const files = w.files.filter((f) => !f.trashed);
+      return { hasNext: () => files.length > 0, next: () => files.shift() };
+    },
+    createFile: () => {
+      const file = { id: `file-${w.files.length + 1}`, created: Date.now(), getId: () => file.id, getDateCreated: () => new Date(file.created),
+        setSharing: (access, permission) => { file.shared = access === 'anyone' && permission === 'view'; }, setTrashed: (v) => { file.trashed = v; } };
+      w.files.push(file);
+      return file;
+    },
   };
   const log = (text) => w.logs.push(text);
   const context = {
@@ -82,13 +99,19 @@ function world(properties = { ...KEYS, OWNER_ID: '42' }) {
       getUuid: randomUUID,
       base64Encode: (v) => Buffer.from(v).toString('base64'),
       base64Decode: (v) => Buffer.from(v, 'base64'),
-      newBlob: (v) => blob(v),
+      newBlob: (v, type) => blob(v, type),
+      sleep() {},
       formatDate: (d) => {
         const local = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Africa/Cairo', dateStyle: 'short', timeStyle: 'short' }).format(d);
         return `${local.slice(0, 10)} ${Number(local.slice(11, 13))}`;
       },
     },
     UrlFetchApp: { fetch },
+    DriveApp: {
+      Access: { ANYONE_WITH_LINK: 'anyone' }, Permission: { VIEW: 'view' },
+      createFolder: () => folder,
+      getFolderById: () => folder,
+    },
   };
   vm.createContext(context);
   vm.runInContext(code, context);
@@ -134,13 +157,13 @@ test('makes a post and publishes it to Facebook once, only after approval', () =
   assert.match(w.imageRequest.contents[0].parts[0].text, /بشرتك عطشانة/);
   assert.equal(w.imageRequest.generationConfig.imageConfig.aspectRatio, '4:5');
   assert.equal(w.posts.length, 0);
-  assert.equal(w.uploads, 0);
+  assert.equal(w.files.length, 0);
   press('ok', 7);
   assert.equal(w.posts.length, 0);
   press('ok');
   assert.deepEqual(JSON.parse(JSON.stringify(w.posts)), [{
     channelId: 'fb1', text: POST.caption, schedulingType: 'automatic', mode: 'shareNow',
-    assets: [{ image: { url: 'https://res.cloudinary.com/x.jpg' } }], metadata: { facebook: { type: 'post' } },
+    assets: [{ image: { url: 'https://lh3.googleusercontent.com/d/file-1' } }], metadata: { facebook: { type: 'post' } },
   }]);
   assert.match(last().text, /✅/);
   press('ok');
@@ -189,6 +212,21 @@ test('offers the post again when Buffer refuses it, but not when the outcome is 
   press('ok');
   assert.ok(w.sent.some((m) => /ما وصلنيش تأكيد/.test(m.text)));
   assert.equal(w.props.POSTS, '[]');
+});
+
+test('removes week-old pictures and keeps the post when Drive fails', () => {
+  text('موضوع');
+  w.driveBroken = true;
+  press('ok');
+  assert.match(last().text, /Google Drive/);
+  assert.equal(w.posts.length, 0);
+  w.driveBroken = false;
+  press('ok');
+  assert.equal(w.posts.length, 1);
+  w.files[1].created -= 8 * 24 * 60 * 60 * 1000;
+  text('تاني');
+  press('ok');
+  assert.deepEqual(w.files.map((f) => Boolean(f.trashed)), [true, true, false]);
 });
 
 test('keeps the post when a new picture fails', () => {
